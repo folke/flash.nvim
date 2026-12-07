@@ -87,4 +87,99 @@ describe("char", function()
       end
     end
   end
+
+  describe("smooth scroll", function()
+    local function setup_multiline()
+      local lines = {}
+      for i = 1, 200 do
+        lines[i] = "."
+      end
+      lines[1] = "start"
+      for _, row in ipairs({ 2, 4, 150, 190 }) do
+        lines[row] = "q"
+      end
+      vim.api.nvim_buf_set_lines(1, 0, -1, false, lines)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    end
+
+    it("keeps char mode active during smooth scroll animation to target", function()
+      setup_multiline()
+      -- Simulate a smooth-scroll plugin that rewinds the cursor before vim.schedule runs
+      vim.api.nvim_feedkeys("fq", "mx", false)
+      vim.wait(20, function()
+        return false
+      end)
+      assert.is_true(Char.visible())
+      assert.same({ 2, 0 }, vim.api.nvim_win_get_cursor(0))
+
+      -- Jump to line 4, then jump to line 150 with a simulated rewind before vim.schedule
+      vim.api.nvim_feedkeys("f", "mx", false)
+      vim.wait(20, function()
+        return false
+      end)
+      assert.same({ 4, 0 }, vim.api.nvim_win_get_cursor(0))
+
+      vim.api.nvim_feedkeys("f", "mx", false)
+      assert.same({ 150, 0 }, vim.api.nvim_win_get_cursor(0))
+      -- Simulate a smooth-scroll plugin rewinding the cursor during WinScrolled before vim.schedule runs
+      vim.api.nvim_win_set_cursor(0, { 4, 0 })
+      vim.wait(20, function()
+        return false
+      end)
+
+      assert.is_true(Char.visible())
+      assert.is_not_nil(Char.scroll_target)
+
+      -- Simulate intermediate animation ticks firing CursorMoved
+      for _, row in ipairs({ 20, 60, 110 }) do
+        vim.api.nvim_win_set_cursor(0, { row, 0 })
+        vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 1 })
+        assert.is_true(Char.visible())
+      end
+
+      -- Final tick lands at target { 150, 0 }
+      vim.api.nvim_win_set_cursor(0, { 150, 0 })
+      vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 1 })
+      assert.is_true(Char.visible())
+      assert.is_nil(Char.scroll_target)
+
+      -- Pressing f now repeats to line 190 without prompting for a new char
+      vim.api.nvim_feedkeys("f", "mx", false)
+      vim.wait(20, function()
+        return false
+      end)
+      assert.same({ 190, 0 }, vim.api.nvim_win_get_cursor(0))
+      assert.is_true(Char.visible())
+
+      -- Subsequent non-flash CursorMoved hides char mode normally
+      vim.api.nvim_win_set_cursor(0, { 191, 0 })
+      vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 1 })
+      assert.is_false(Char.visible())
+    end)
+
+    it("hides char mode when user moves cursor mid-animation", function()
+      setup_multiline()
+      vim.api.nvim_feedkeys("fq", "mx", false)
+      vim.wait(20, function()
+        return false
+      end)
+
+      vim.api.nvim_feedkeys("f", "mx", false)
+      assert.same({ 4, 0 }, vim.api.nvim_win_get_cursor(0))
+      -- Simulate smooth-scroll rewind before vim.schedule runs
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      vim.wait(20, function()
+        return false
+      end)
+
+      assert.is_true(Char.visible())
+      assert.is_not_nil(Char.scroll_target)
+
+      -- User presses j mid-animation
+      vim.api.nvim_feedkeys("j", "tx", false)
+      vim.api.nvim_exec_autocmds("CursorMoved", { buffer = 1 })
+      assert.is_nil(Char.scroll_target)
+      assert.is_false(Char.visible())
+    end)
+  end)
 end)
