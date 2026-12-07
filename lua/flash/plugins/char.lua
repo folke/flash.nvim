@@ -11,6 +11,7 @@ local M = {}
 M.motion = "f" ---@type Flash.Char.Motion
 M.char = nil ---@type string?
 M.jumping = false
+M.scroll_target = nil ---@type {win: number, buf: number, pos: number[]}?
 M.state = nil ---@type Flash.State?
 M.jump_labels = false
 
@@ -113,11 +114,16 @@ function M.setup()
     end
   end
 
+  local char_keys = {} ---@type table<string, boolean>
   for _, key in ipairs({ "f", "F", "t", "T", ";", "," }) do
     if keys[key] then
+      char_keys[Util.t(keys[key])] = true
       vim.keymap.set({ "n", "x", "o" }, keys[key], function()
         M.jumping = true
+        M.scroll_target = nil
         local autohide = Config.get("char").autohide
+        local win = vim.api.nvim_get_current_win()
+        local buf = vim.api.nvim_win_get_buf(win)
         if Repeat.is_repeat then
           M.jump_labels = false -- never show jump labels when repeating
           M.state:jump({ count = vim.v.count1 })
@@ -125,10 +131,16 @@ function M.setup()
         else
           M.jump(key)
         end
+        local to = vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_cursor(win) or nil
         vim.schedule(function()
           M.jumping = false
           if M.state and autohide then
             M.state:hide()
+          elseif M.state and M.state.visible and to and vim.api.nvim_win_is_valid(win) then
+            local cur = vim.api.nvim_win_get_cursor(win)
+            if cur[1] ~= to[1] or cur[2] ~= to[2] then
+              M.scroll_target = { win = win, buf = buf, pos = to }
+            end
           end
         end)
       end, {
@@ -140,18 +152,33 @@ function M.setup()
   vim.api.nvim_create_autocmd({ "BufLeave", "CursorMoved", "InsertEnter" }, {
     group = vim.api.nvim_create_augroup("flash_char", { clear = true }),
     callback = function(event)
+      if event.event == "CursorMoved" and M.scroll_target then
+        local target = M.scroll_target
+        if vim.api.nvim_get_current_win() == target.win and event.buf == target.buf then
+          local pos = vim.api.nvim_win_get_cursor(target.win)
+          if pos[1] == target.pos[1] and pos[2] == target.pos[2] then
+            M.scroll_target = nil
+          end
+          return
+        end
+        M.scroll_target = nil
+      end
       local hide = event.event == "InsertEnter" or not M.jumping
       if hide and M.state then
+        M.scroll_target = nil
         M.state:hide()
       end
     end,
   })
 
-  vim.on_key(function(key)
+  vim.on_key(function(key, typed)
     if M.state and key == Util.ESC and (vim.fn.mode() == "n" or vim.fn.mode() == "v") then
+      M.scroll_target = nil
       M.state:hide()
+    elseif M.scroll_target and typed ~= "" and not char_keys[key] and not key:match("^[1-9]$") then
+      M.scroll_target = nil
     end
-  end)
+  end, vim.api.nvim_create_namespace("flash_char"))
 end
 
 function M.parse(key)
